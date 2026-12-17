@@ -79,12 +79,14 @@ const partMark = "\t" + mcpServers
 // a folder, that nothing but a file is at a file's place in the home,
 // MaxGrant and MaxGrantFiles in all. An Error then leaves the home as it was.
 //
-// signIn says what a path under the home, written x, is when it is a vendor
-// sign-in (settings.SignInFile), else "". A sign-in never goes, by its place
-// in the session's home or by the file it is in userHome through a link:
-// named, the call is refused; inside a folder, it is left out.
-func CopyGrants(home, record, userHome string, grants []string, signIn func(rel string) string) error {
-	return CopyGrantsOutside(home, record, userHome, grants, signIn, nil)
+// signIns are the vendor sign-ins (settings.SignInFiles): each path under the
+// home, written x, and what it is. A sign-in never goes, by its place in the
+// session's home, by the file it is in userHome through a link, or by being
+// that file under another name (a hard link, or another case of its name on
+// a case-insensitive disk, as macOS's default is): named, the call is
+// refused; inside a folder, it is left out.
+func CopyGrants(home, record, userHome string, grants []string, signIns map[string]string) error {
+	return CopyGrantsOutside(home, record, userHome, grants, signIns, nil)
 }
 
 // CopyGrantsOutside is CopyGrants with every file leaveOut says yes to left
@@ -93,7 +95,7 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 // a link. So is a place of the mcpServers part leaveOut says yes to. Nil
 // leaves out nothing. An agent's own home gets nothing in a harness's config
 // folder this way (DESIGN_packages 16.3).
-func CopyGrantsOutside(home, record, userHome string, grants []string, signIn func(rel string) string, leaveOut func(rel string) bool) (ret error) {
+func CopyGrantsOutside(home, record, userHome string, grants []string, signIns map[string]string, leaveOut func(rel string) bool) (ret error) {
 	b, err := readRecord(record)
 	if err != nil {
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
@@ -128,6 +130,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 	if r, err := filepath.EvalSymlinks(userHome); err == nil {
 		realUser = r
 	}
+	there := SignInsAt(realUser, signIns)
 
 	// Check every grant, file by file, before anything changes.
 	type file struct {
@@ -175,10 +178,11 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIn fu
 			if leftOut(leaveOut, realUser, src, rel) {
 				return nil
 			}
-			// A vendor sign-in, by its place in the session's home or by
-			// the file it is in this user's home (through a link), never
-			// goes: named, the call is refused; in a folder, it is left out.
-			if what := signInOf(signIn, realUser, src, rel); what != "" {
+			// A vendor sign-in, by its place in the session's home, by the
+			// file it is in this user's home (through a link), or by being
+			// that file under another name, never goes: named, the call is
+			// refused; in a folder, it is left out.
+			if what := signInOf(signIns, there, realUser, src, rel, info); what != "" {
 				if src == top {
 					return &Error{Why: "a home_files entry is " + what + "; vendor sign-ins stay with control: " + g}
 				}
@@ -353,15 +357,54 @@ func leftOut(leaveOut func(string) bool, realUser, src, rel string) bool {
 	return err == nil && underHome(r) && leaveOut(r)
 }
 
-// signInOf says what vendor sign-in a grant's file is, by signIn: by rel,
-// its place in the session's home, or by src, the file it copies, under
-// realUser; "" when neither is one.
-func signInOf(signIn func(string) string, realUser, src, rel string) string {
-	if what := signIn(rel); what != "" {
+// signInOf says what vendor sign-in a grant's file is: by rel, its place in
+// the session's home, or by src, the file it copies, under realUser, both
+// names in signIns; or by info, the file itself, one of there. "" when none.
+func signInOf(signIns map[string]string, there SignIns, realUser, src, rel string, info fs.FileInfo) string {
+	if what := signIns[filepath.Clean(rel)]; what != "" {
 		return what
 	}
 	if r, err := filepath.Rel(realUser, src); err == nil && underHome(r) {
-		return signIn(r)
+		if what := signIns[r]; what != "" {
+			return what
+		}
+	}
+	return there.Of(info)
+}
+
+// SignIns are the vendor sign-ins a home holds, each known by its file, not
+// its name: a name that reaches the same file, which no comparison of names
+// can see, is that sign-in too. Two such names: a hard link, and another
+// case of the name on a case-insensitive disk (~/.Codex/auth.json is
+// ~/.codex/auth.json on macOS's default disk).
+type SignIns []signInFile
+
+type signInFile struct {
+	info fs.FileInfo
+	what string
+}
+
+// SignInsAt is the sign-ins of signIns (each path under home, written x, and
+// what it is) that are regular files in home, through any link.
+func SignInsAt(home string, signIns map[string]string) SignIns {
+	var out SignIns
+	for p, what := range signIns {
+		if info, err := os.Stat(filepath.Join(home, p)); err == nil && info.Mode().IsRegular() {
+			out = append(out, signInFile{info: info, what: what})
+		}
+	}
+	return out
+}
+
+// Of says what sign-in the file of info is, "" when it is none of s.
+func (s SignIns) Of(info fs.FileInfo) string {
+	if info == nil {
+		return ""
+	}
+	for _, f := range s {
+		if os.SameFile(info, f.info) {
+			return f.what
+		}
 	}
 	return ""
 }
