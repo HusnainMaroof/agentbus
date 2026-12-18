@@ -133,6 +133,11 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
 		{`{"allowed":[]}`, `unknown key "allowed"`},
+		// A retired key is refused like any unknown key: sandbox.read is not
+		// read as home_files, and an old switch is not left out.
+		{`{"sandbox":{"read":["~/.gitconfig"]}}`, `unknown key "sandbox"`},
+		{`{"subagents":false}`, `unknown key "subagents"`},
+		{`{"agent_api":{"tools":true}}`, `unknown key "tools"`},
 		{`[]`, "one JSON object"},
 		{`null`, "one JSON object"},
 		{``, "one JSON object"},
@@ -208,6 +213,29 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 // The instructions: the default text until changed; a write takes the
 // version; text a turn cannot carry is refused; the record names the change,
 // never the text.
+// Every settings route that takes or describes the policy says what a retired
+// key gets, as TestSettingsPolicyReadWrite checks it: refused. PUT's doc still
+// said that sandbox.read was read as home_files and that other retired keys
+// were left out, after d0a0215 removed both with the settings upgrade (#561).
+func TestSettingsDocsRefuseRetiredKeys(t *testing.T) {
+	want := map[string]bool{"getSettings": false, "putPermissions": false, "patchPermissions": false}
+	for _, rt := range settingsRoutes {
+		if _, ok := want[rt.op]; !ok {
+			continue
+		}
+		want[rt.op] = true
+		if !strings.Contains(rt.doc, retiredKeyDoc) || strings.Contains(rt.doc, "read with that value as home_files") ||
+			strings.Contains(rt.doc, "left out and changes nothing") {
+			t.Errorf("%s %s doc does not say a retired key is refused:\n%s", rt.method, rt.path, rt.doc)
+		}
+	}
+	for op, found := range want {
+		if !found {
+			t.Errorf("no %s route", op)
+		}
+	}
+}
+
 func TestSettingsInstructionsReadWrite(t *testing.T) {
 	t.Parallel()
 	e, _ := settingsEnv(t)
