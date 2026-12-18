@@ -210,9 +210,6 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 }
 
-// The instructions: the default text until changed; a write takes the
-// version; text a turn cannot carry is refused; the record names the change,
-// never the text.
 // Every settings route that takes or describes the policy says what a retired
 // key gets, as TestSettingsPolicyReadWrite checks it: refused. PUT's doc still
 // said that sandbox.read was read as home_files and that other retired keys
@@ -236,6 +233,9 @@ func TestSettingsDocsRefuseRetiredKeys(t *testing.T) {
 	}
 }
 
+// The instructions: the default text until changed; a write takes the
+// version; text a turn cannot carry is refused; the record names the change,
+// never the text.
 func TestSettingsInstructionsReadWrite(t *testing.T) {
 	t.Parallel()
 	e, _ := settingsEnv(t)
