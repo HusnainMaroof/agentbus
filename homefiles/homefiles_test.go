@@ -237,7 +237,8 @@ func TestCopyGrantsFilesOnly(t *testing.T) {
 // signIns stands for settings.SignInFiles, which homefiles may not use: the
 // same paths.
 var signIns = map[string]string{".claude/.credentials.json": "Claude Code's sign-in", ".claude/.claude.json": "Claude Code's account file",
-	".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in"}
+	".codex/auth.json": "codex's sign-in", ".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
+	".gemini/oauth_creds.json": "the Gemini CLI's sign-in"}
 
 // age sets p's time to d ago.
 func age(t *testing.T, p string, d time.Duration) {
