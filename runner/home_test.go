@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/queue"
@@ -35,7 +36,10 @@ func TestListHome(t *testing.T) {
 		t.Fatal(err)
 	}
 	paths := append(slices.Clone(settings.UsualHomeFiles), "~/.claude/.credentials.json", "~/.codex/auth.json", "~/.codex/")
-	got := ListHome(home, paths)
+	got, err := ListHome(home, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []queue.HomeFile{
 		{Path: "~/.claude/settings.json", Kind: "file", Size: 2},
 		{Path: "~/.claude/agents/", Kind: "folder", Size: 6, Files: 2},
@@ -65,9 +69,29 @@ func TestListHomeSignInByFile(t *testing.T) {
 	if err := os.Link(filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude", "agents", "claude.md")); err != nil {
 		t.Fatal(err)
 	}
-	got := ListHome(home, []string{"~/.claude.json", "~/.claude/agents/"})
+	got, err := ListHome(home, []string{"~/.claude.json", "~/.claude/agents/"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []queue.HomeFile{{Path: "~/.claude.json", Kind: "file", Size: 2, Part: "mcpServers"}, {Path: "~/.claude/agents/", Kind: "folder", Size: 5, Files: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A sign-in that cannot be looked up is said, never listed around: no copy
+// would go either.
+func TestListHomeSignInNotChecked(t *testing.T) {
+	home := t.TempDir()
+	codex := filepath.Join(home, ".codex")
+	if err := os.Mkdir(codex, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(codex, 0o700) })
+	if _, err := os.Stat(filepath.Join(codex, "auth.json")); os.IsNotExist(err) {
+		t.Skip("this user can search every folder")
+	}
+	if got, err := ListHome(home, settings.UsualHomeFiles); err == nil || !strings.Contains(err.Error(), "codex's sign-in could not be checked") {
+		t.Errorf("%+v %v, want an error naming codex's sign-in", got, err)
 	}
 }

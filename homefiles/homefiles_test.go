@@ -496,6 +496,114 @@ func TestCopyGrantsClaudeJSONByFile(t *testing.T) {
 	}
 }
 
+// A sign-in that is there but cannot be looked up refuses the call: a hard
+// link to it could not be told from an ordinary file. The runner's earlier
+// files still go when nothing is granted, and a sign-in whose folder is a
+// file is not there.
+func TestCopyGrantsSignInNotChecked(t *testing.T) {
+	user, dir := t.TempDir(), t.TempDir()
+	home, record := filepath.Join(dir, "S"), filepath.Join(dir, "S.grants")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(user, ".gemini"), "a file")
+	write(t, filepath.Join(user, "notes", "other"), "other")
+	if err := CopyGrants(home, record, user, []string{"~/notes"}, signIns); err != nil {
+		t.Fatalf("a sign-in's folder that is a file: %v", err)
+	}
+	codex := filepath.Join(user, ".codex")
+	write(t, filepath.Join(codex, "auth.json"), "secret-shaped")
+	if err := os.Link(filepath.Join(codex, "auth.json"), filepath.Join(user, "notes", "key")); err != nil {
+		t.Skipf("no hard links here: %v", err)
+	}
+	if err := os.Chmod(codex, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(codex, 0o700) })
+	if _, err := os.Stat(filepath.Join(codex, "auth.json")); err == nil {
+		t.Skip("this user can search every folder")
+	}
+	var e *Error
+	if err := CopyGrants(home, record, user, []string{"~/notes"}, signIns); !errors.As(err, &e) || !strings.Contains(err.Error(), "codex's sign-in could not be checked") {
+		t.Errorf("%v, want a refusal naming codex's sign-in", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "notes", "key")); err == nil {
+		t.Error("a hard link to a sign-in that cannot be checked went into the session's home")
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+		t.Errorf("nothing granted: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "notes", "other")); err == nil {
+		t.Error("an earlier file stays once its grant is taken out")
+	}
+}
+
+// A call that ends early still records what it did not reach, so the next
+// call can take it back.
+func TestCopyGrantsEndedEarlyKeepsTheRecord(t *testing.T) {
+	setUp := func(t *testing.T) (user, home, record string) {
+		t.Helper()
+		user, home = t.TempDir(), filepath.Join(t.TempDir(), "S")
+		if err := os.Mkdir(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(user, "a"), "a")
+		write(t, filepath.Join(user, "b"), "b")
+		write(t, filepath.Join(user, ".claude.json"), `{"mcpServers":{"fs":{}}}`)
+		age(t, filepath.Join(user, "a"), time.Hour)
+		if err := CopyGrants(home, home+".grants", user, []string{"~/.claude.json", "~/a", "~/b"}, signIns); err != nil {
+			t.Fatal(err)
+		}
+		return user, home, home + ".grants"
+	}
+	takenBack := func(t *testing.T, user, home, record string) {
+		t.Helper()
+		if err := CopyGrants(home, record, user, nil, signIns); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"a", "b"} {
+			if _, err := os.Lstat(filepath.Join(home, f)); err == nil {
+				t.Errorf("%s stays once its grant is taken out", f)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(home, ".claude", ".claude.json")); err != nil || strings.Contains(string(b), mcpServers) {
+			t.Errorf(".claude/.claude.json: %q %v, want no mcpServers", b, err)
+		}
+	}
+	t.Run("a file that cannot be copied", func(t *testing.T) {
+		user, home, record := setUp(t)
+		write(t, filepath.Join(user, "a"), "a, newer")
+		// a goes once it is checked, before it is copied.
+		err := CopyGrantsOutside(home, record, user, []string{"~/.claude.json", "~/a", "~/b"}, signIns, func(rel string) bool {
+			if rel == "b" {
+				_ = os.Remove(filepath.Join(user, "a"))
+			}
+			return false
+		})
+		if err == nil {
+			t.Fatal("a file gone before it was copied was not refused")
+		}
+		takenBack(t, user, home, record)
+	})
+	t.Run("a part that cannot be taken out", func(t *testing.T) {
+		user, home, record := setUp(t)
+		own := filepath.Join(home, ".claude.json")
+		if err := os.Remove(own); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(own, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := CopyGrants(home, record, user, []string{"~/a", "~/b"}, signIns); err == nil {
+			t.Fatal("a folder at the part's place was not refused")
+		}
+		if err := os.Remove(own); err != nil {
+			t.Fatal(err)
+		}
+		takenBack(t, user, home, record)
+	})
+}
+
 // ~/.claude.json gives its mcpServers only: merged into the session's own
 // .claude.json, at the home and in its claude config folder, beside the
 // session's own keys, never the account or sign-in fields. Taken out, the

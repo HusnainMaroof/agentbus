@@ -132,7 +132,14 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 	if r, err := filepath.EvalSymlinks(userHome); err == nil {
 		realUser = r
 	}
-	there := SignInsAt(realUser, signIns)
+	// With nothing granted, only the runner's earlier files go: a sign-in
+	// that cannot be checked never stops that.
+	var there SignIns
+	if len(grants) > 0 {
+		if there, err = SignInsAt(realUser, signIns); err != nil {
+			return err
+		}
+	}
 
 	// Check every grant, file by file, before anything changes.
 	type file struct {
@@ -257,17 +264,31 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 	}
 	var wrote []string
 	// The record is written whatever happens below: what is the runner's,
-	// so the next call removes it.
+	// so the next call removes it. A call that ends early keeps the parts and
+	// files it did not finish (partsLeft, filesLeft), or it would forget them.
+	partsLeft, filesLeft := mcpTo, files
 	defer func() {
+		for _, to := range partsLeft {
+			if oldParts[to] {
+				wrote = append(wrote, to+partMark)
+			}
+		}
+		for _, f := range filesLeft {
+			if old[f.rel] {
+				wrote = append(wrote, f.rel)
+			}
+		}
 		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
 			ret = &Error{Why: "the record of the session's home_files could not be written"}
 		}
 	}()
 	// The mcpServers part, merged in or, its grant taken away, taken out.
-	for _, to := range mcpTo {
+	for i, to := range mcpTo {
+		partsLeft = mcpTo[i:]
 		switch {
 		case mcp:
 			wrote = append(wrote, to+partMark)
+			partsLeft = mcpTo[i+1:]
 			if err := mergeMCP(root, to, servers); err != nil {
 				return err
 			}
@@ -277,8 +298,10 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			}
 		}
 	}
+	partsLeft = nil
 	var refused error // a file named that became a sign-in since it was checked
-	for _, f := range files {
+	for i, f := range files {
+		filesLeft = files[i:]
 		// A file the runner wrote stays the runner's, copied now or not.
 		if !f.copy {
 			if old[f.rel] {
@@ -288,8 +311,8 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 		}
 		in, what, err := openGrant(f.src, realUser, signIns, there)
 		if err != nil {
-			if old[f.rel] {
-				wrote = append(wrote, f.rel)
+			if e := (*Error)(nil); errors.As(err, &e) {
+				return e
 			}
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
@@ -300,7 +323,6 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			// copied first, so the record still names all that is the runner's.
 			if old[f.rel] {
 				if err := root.Remove(f.rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
-					wrote = append(wrote, f.rel)
 					return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
 				}
 			}
@@ -314,6 +336,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
 		wrote = append(wrote, f.rel)
+		filesLeft = files[i+1:]
 		err = copyFile(root, in, f.rel, f.size)
 		in.Close()
 		if err != nil {
@@ -323,6 +346,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
 	}
+	filesLeft = nil
 	return refused
 }
 
@@ -422,18 +446,32 @@ type signInFile struct {
 // of ClaudeJSON, which holds Claude Code's account and sign-in state.
 // ClaudeJSON is in no list of names, as its own name may be granted, for its
 // mcpServers part: a caller takes that one grant before it asks Of.
-func SignInsAt(home string, signIns map[string]string) SignIns {
+//
+// A sign-in that is not there is none. One that cannot be looked up (its
+// folder is not this user's to search) is an Error: it may be there, and
+// another name for it could not be told from an ordinary file.
+func SignInsAt(home string, signIns map[string]string) (SignIns, error) {
 	var out SignIns
-	add := func(p, what string) {
-		if info, err := os.Stat(filepath.Join(home, p)); err == nil && info.Mode().IsRegular() {
+	add := func(p, what string) error {
+		info, err := os.Stat(filepath.Join(home, p))
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		case err != nil:
+			return &Error{Why: what + " could not be checked, so no file can be told from it; let this runner's user read its folder: ~/" + p}
+		case info.Mode().IsRegular():
 			out = append(out, signInFile{info: info, what: what})
 		}
+		return nil
 	}
 	for p, what := range signIns {
-		add(p, what)
+		if err := add(p, what); err != nil {
+			return nil, err
+		}
 	}
-	add(strings.TrimPrefix(ClaudeJSON, "~/"), "Claude Code's account file")
-	return out
+	if err := add(strings.TrimPrefix(ClaudeJSON, "~/"), "Claude Code's account file"); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // signInError refuses grant g, which names the vendor sign-in what.
@@ -555,7 +593,12 @@ func openGrant(src, realUser string, signIns map[string]string, there SignIns) (
 	}
 	what := there.Of(info)
 	if what == "" {
-		what = SignInsAt(realUser, signIns).Of(info)
+		now, err := SignInsAt(realUser, signIns)
+		if err != nil {
+			in.Close()
+			return nil, "", err
+		}
+		what = now.Of(info)
 	}
 	if what != "" {
 		in.Close()
