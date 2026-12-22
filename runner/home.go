@@ -61,7 +61,11 @@ func ListHome(home string, paths []string) []queue.HomeFile {
 			continue
 		}
 		info, err := os.Stat(src)
-		if err != nil || there.Of(info) != "" {
+		if err != nil {
+			continue
+		}
+		// ClaudeJSON is offered under its own name, for its part.
+		if there.Of(info) != "" && p != homefiles.ClaudeJSON {
 			continue
 		}
 		wantDir := strings.HasSuffix(p, "/")

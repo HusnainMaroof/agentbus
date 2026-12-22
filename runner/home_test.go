@@ -46,11 +46,12 @@ func TestListHome(t *testing.T) {
 	}
 }
 
-// A hard link to a vendor sign-in, inside a usual folder, is neither counted
-// nor listed, as home_files leaves it out.
+// A hard link to a vendor sign-in, or to ~/.claude.json, inside a usual
+// folder, is neither counted nor listed, as home_files leaves it out.
+// ~/.claude.json itself is still offered, for its mcpServers.
 func TestListHomeSignInByFile(t *testing.T) {
 	home := t.TempDir()
-	for p, c := range map[string]string{".codex/auth.json": "secret-shaped", ".claude/agents/a.md": "12345"} {
+	for p, c := range map[string]string{".codex/auth.json": "secret-shaped", ".claude.json": "{}", ".claude/agents/a.md": "12345"} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(home, p)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -61,8 +62,11 @@ func TestListHomeSignInByFile(t *testing.T) {
 	if err := os.Link(filepath.Join(home, ".codex", "auth.json"), filepath.Join(home, ".claude", "agents", "auth.md")); err != nil {
 		t.Skipf("no hard links here: %v", err)
 	}
-	got := ListHome(home, []string{"~/.claude/agents/"})
-	want := []queue.HomeFile{{Path: "~/.claude/agents/", Kind: "folder", Size: 5, Files: 1}}
+	if err := os.Link(filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude", "agents", "claude.md")); err != nil {
+		t.Fatal(err)
+	}
+	got := ListHome(home, []string{"~/.claude.json", "~/.claude/agents/"})
+	want := []queue.HomeFile{{Path: "~/.claude.json", Kind: "file", Size: 2, Part: "mcpServers"}, {Path: "~/.claude/agents/", Kind: "folder", Size: 5, Files: 1}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("ListHome:\n%+v\nwant\n%+v", got, want)
 	}

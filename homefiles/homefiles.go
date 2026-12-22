@@ -84,7 +84,9 @@ const partMark = "\t" + mcpServers
 // session's home, by the file it is in userHome through a link, or by being
 // that file under another name (a hard link, or another case of its name on
 // a case-insensitive disk, as macOS's default is): named, the call is
-// refused; inside a folder, it is left out.
+// refused; inside a folder, it is left out. Each file is checked again once
+// it is open to be copied (openGrant), so one that became a sign-in since
+// the first check never goes either.
 func CopyGrants(home, record, userHome string, grants []string, signIns map[string]string) error {
 	return CopyGrantsOutside(home, record, userHome, grants, signIns, nil)
 }
@@ -135,6 +137,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 	// Check every grant, file by file, before anything changes.
 	type file struct {
 		src, rel string
+		grant    string // the grant, when it names this file itself; "" in a folder
 		size     int64
 		mod      time.Time
 		copy     bool // the session has none, or an older one
@@ -184,7 +187,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			// refused; in a folder, it is left out.
 			if what := signInOf(signIns, there, realUser, src, rel, info); what != "" {
 				if src == top {
-					return &Error{Why: "a home_files entry is " + what + "; vendor sign-ins stay with control: " + g}
+					return signInError(what, g)
 				}
 				return nil
 			}
@@ -198,6 +201,9 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 				return &Error{Why: "the home_files hold more than 10000 files in all; list fewer, or smaller folders"}
 			}
 			f := file{src: src, rel: rel, size: info.Size(), mod: info.ModTime(), copy: true}
+			if src == top {
+				f.grant = g
+			}
 			if have, err := root.Lstat(rel); err == nil {
 				if !have.Mode().IsRegular() {
 					return &Error{Why: "a home_files entry would replace something in the session's home that is not a file: ~/" + rel}
@@ -271,6 +277,7 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			}
 		}
 	}
+	var refused error // a file named that became a sign-in since it was checked
 	for _, f := range files {
 		// A file the runner wrote stays the runner's, copied now or not.
 		if !f.copy {
@@ -279,18 +286,44 @@ func CopyGrantsOutside(home, record, userHome string, grants []string, signIns m
 			}
 			continue
 		}
+		in, what, err := openGrant(f.src, realUser, signIns, there)
+		if err != nil {
+			if old[f.rel] {
+				wrote = append(wrote, f.rel)
+			}
+			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
+		}
+		if what != "" {
+			// It became a sign-in since it was checked: as there, refused
+			// when named and left out in a folder, and the runner's earlier
+			// copy at its place goes, as one no grant names does. The rest is
+			// copied first, so the record still names all that is the runner's.
+			if old[f.rel] {
+				if err := root.Remove(f.rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+					wrote = append(wrote, f.rel)
+					return &Error{Why: "an earlier home_files entry could not be removed from the session's home"}
+				}
+			}
+			if f.grant != "" && refused == nil {
+				refused = signInError(what, f.grant)
+			}
+			continue
+		}
 		if err := root.MkdirAll(filepath.Dir(f.rel), 0o700); err != nil {
+			in.Close()
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
 		wrote = append(wrote, f.rel)
-		if err := copyFile(root, f.src, f.rel, f.size); err != nil {
+		err = copyFile(root, in, f.rel, f.size)
+		in.Close()
+		if err != nil {
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
 		if err := root.Chtimes(f.rel, f.mod, f.mod); err != nil {
 			return &Error{Why: "a home_files entry could not be copied into the session's home: ~/" + f.rel}
 		}
 	}
-	return nil
+	return refused
 }
 
 // readRecord reads the record at p: nothing when there is none, an error
@@ -385,15 +418,27 @@ type signInFile struct {
 }
 
 // SignInsAt is the sign-ins of signIns (each path under home, written x, and
-// what it is) that are regular files in home, through any link.
+// what it is) that are regular files in home, through any link, and the file
+// of ClaudeJSON, which holds Claude Code's account and sign-in state.
+// ClaudeJSON is in no list of names, as its own name may be granted, for its
+// mcpServers part: a caller takes that one grant before it asks Of.
 func SignInsAt(home string, signIns map[string]string) SignIns {
 	var out SignIns
-	for p, what := range signIns {
+	add := func(p, what string) {
 		if info, err := os.Stat(filepath.Join(home, p)); err == nil && info.Mode().IsRegular() {
 			out = append(out, signInFile{info: info, what: what})
 		}
 	}
+	for p, what := range signIns {
+		add(p, what)
+	}
+	add(strings.TrimPrefix(ClaudeJSON, "~/"), "Claude Code's account file")
 	return out
+}
+
+// signInError refuses grant g, which names the vendor sign-in what.
+func signInError(what, g string) *Error {
+	return &Error{Why: "a home_files entry is " + what + "; vendor sign-ins stay with control: " + g}
 }
 
 // Of says what sign-in the file of info is, "" when it is none of s.
@@ -488,18 +533,40 @@ func underHome(rel string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, "../") && !filepath.IsAbs(rel)
 }
 
-// copyFile copies size bytes of src, a regular file when checked, to to in
-// root, readable by its owner only. A file that is no longer regular is
-// refused before it is read: never a wait on a pipe.
-func copyFile(root *os.Root, src, to string, size int64) error {
-	if info, err := os.Lstat(src); err != nil || !info.Mode().IsRegular() {
-		return errors.New("not a file")
-	}
-	in, err := os.Open(src)
+// openGrant opens src, a grant's file, to copy it, and says what vendor
+// sign-in the open file is, "" when none: a file can become one after it was
+// checked (a sign-in is saved by rename, or linked at src). The open file
+// itself is compared, with the sign-ins as they were (there) and as they are
+// once it is open, so what is copied from it is what was checked. It is
+// closed unless it is returned with no what. A link at src, or anything but a
+// regular file, is refused, and a pipe is never waited on.
+func openGrant(src, realUser string, signIns map[string]string, there SignIns) (*os.File, string, error) {
+	in, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	defer in.Close()
+	info, err := in.Stat()
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a file")
+	}
+	if err != nil {
+		in.Close()
+		return nil, "", err
+	}
+	what := there.Of(info)
+	if what == "" {
+		what = SignInsAt(realUser, signIns).Of(info)
+	}
+	if what != "" {
+		in.Close()
+		return nil, what, nil
+	}
+	return in, "", nil
+}
+
+// copyFile copies size bytes of in, a grant's open file (openGrant), to to
+// in root, readable by its owner only.
+func copyFile(root *os.Root, in *os.File, to string, size int64) error {
 	out, err := root.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err

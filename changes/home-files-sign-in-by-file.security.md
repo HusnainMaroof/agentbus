@@ -2,3 +2,5 @@
   `home_files` knew a sign-in by its name only, so a hard link to codex's
   `auth.json`, or `~/.CODEX/auth.json` on macOS's case-insensitive disk, was
   copied. It is now known by its file: named, refused; in a folder, left out.
+  So is `~/.claude.json`, which still gives its MCP servers under its own
+  name, and a file that becomes a sign-in while the files are copied.
