@@ -6,3 +6,6 @@
   name, and a file that becomes a sign-in while the files are copied. If a
   sign-in is there but the runner cannot look it up, a turn with `home_files`
   is refused, saying which one.
+  It covers the sign-in files AgentBus knows, and their other names, as they
+  are when checked: not a sign-in copied elsewhere earlier, or one saved in a
+  place it doesn't know.
